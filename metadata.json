@@ -1,0 +1,6 @@
+{
+  "name": "PayEvent",
+  "description": "Plateforme africaine moderne de votes payants, cagnottes solidaires et billetterie événementielle par Mobile Money (Flooz, TMoney, Moov Money).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
