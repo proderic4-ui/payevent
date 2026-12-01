@@ -9,17 +9,18 @@ import {
   Ticket,
   Vote,
 } from 'lucide-react';
-import { EventType, PageId, PayEventItem } from '../types/payevent';
+import { AdSlotConfig, EventType, PageId, PayEventItem } from '../types/payevent';
 import { formatCompactNumber, formatFCFA } from '../services/payeventService';
 import { AdBanner } from '../components/AdBanner';
 
 interface HomePageProps {
   events: PayEventItem[];
+  ads: AdSlotConfig[];
   onNavigate: (page: PageId) => void;
   onOpenEvent: (event: PayEventItem) => void;
 }
 
-export function HomePage({ events, onNavigate, onOpenEvent }: HomePageProps) {
+export function HomePage({ events, ads, onNavigate, onOpenEvent }: HomePageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | EventType>('all');
 
@@ -137,7 +138,11 @@ export function HomePage({ events, onNavigate, onOpenEvent }: HomePageProps) {
       </section>
 
       {/* Emplacement PUB Haut */}
-      <AdBanner position="haut" onAction={() => onNavigate('create')} />
+      <AdBanner
+        position="haut"
+        ad={ads.find((a) => a.position === 'haut')}
+        onAction={() => onNavigate('create')}
+      />
 
       {/* Liste des événements populaires */}
       <section aria-labelledby="popular-events-heading">
@@ -291,7 +296,11 @@ export function HomePage({ events, onNavigate, onOpenEvent }: HomePageProps) {
       </section>
 
       {/* Emplacement PUB Milieu */}
-      <AdBanner position="milieu" onAction={() => onNavigate('auth')} />
+      <AdBanner
+        position="milieu"
+        ad={ads.find((a) => a.position === 'milieu')}
+        onAction={() => onNavigate('auth')}
+      />
 
       {/* Section Promoteur */}
       <section className="rounded-3xl border border-neutral-200 bg-neutral-50 p-6 sm:p-8 lg:flex lg:items-center lg:justify-between lg:gap-8">
@@ -328,7 +337,11 @@ export function HomePage({ events, onNavigate, onOpenEvent }: HomePageProps) {
       </section>
 
       {/* Emplacement PUB Bas */}
-      <AdBanner position="bas" onAction={() => onNavigate('dashboard')} />
+      <AdBanner
+        position="bas"
+        ad={ads.find((a) => a.position === 'bas')}
+        onAction={() => onNavigate('dashboard')}
+      />
     </div>
   );
 }

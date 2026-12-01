@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useState } from 'react';
-import { Check, Plus, Trash2, Upload } from 'lucide-react';
+import { Clock, Plus, ShieldAlert, Trash2, Upload, UserCheck } from 'lucide-react';
 import { EventType, PayEventItem, User } from '../types/payevent';
 import { formatFCFA } from '../services/payeventService';
 
@@ -16,7 +16,7 @@ interface CreateEventPageProps {
     goalAmount?: number;
     ticketTiers?: Array<{ name: string; price: number; totalSeats: number; description?: string }>;
   }) => PayEventItem;
-  onSuccessNavigate: (event: PayEventItem) => void;
+  onGoHome: () => void;
   onRequireAuth: () => void;
 }
 
@@ -36,7 +36,7 @@ interface DraftTier {
 export function CreateEventPage({
   user,
   onCreateEvent,
-  onSuccessNavigate,
+  onGoHome,
   onRequireAuth,
 }: CreateEventPageProps) {
   const [title, setTitle] = useState('');
@@ -67,6 +67,79 @@ export function CreateEventPage({
 
   const [error, setError] = useState('');
   const [createdEvent, setCreatedEvent] = useState<PayEventItem | null>(null);
+
+  // Vérification stricte : l'utilisateur doit être connecté ET approuvé ('Actif')
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-xl py-8">
+        <div className="rounded-3xl border border-neutral-200 bg-white p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-orange-100 text-orange-600">
+            <UserCheck className="h-7 w-7" />
+          </div>
+          <h1 className="mt-4 font-display text-2xl font-bold text-neutral-950">
+            Connexion requise
+          </h1>
+          <p className="mt-2 text-sm text-neutral-600">
+            Créez un compte gratuit ou connectez-vous pour soumettre votre événement à la
+            validation de l’administrateur PayEvent.
+          </p>
+          <button
+            type="button"
+            onClick={onRequireAuth}
+            className="mt-6 rounded-full bg-orange-500 px-7 py-3 text-sm font-bold text-white hover:bg-orange-600"
+          >
+            Créer un compte / Se connecter
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (user.status === 'En attente') {
+    return (
+      <div className="mx-auto max-w-xl py-8">
+        <div className="rounded-3xl border border-amber-200 bg-amber-50 p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-200 text-amber-800">
+            <Clock className="h-7 w-7" />
+          </div>
+          <h1 className="mt-4 font-display text-2xl font-bold text-neutral-950">
+            Compte en attente d’approbation
+          </h1>
+          <p className="mt-2 text-sm text-neutral-700">
+            Bonjour <strong>{user.name}</strong>. Votre compte est actuellement en statut{' '}
+            <strong>En attente</strong>. Vous ne pouvez pas encore créer d’événement tant que
+            l’administrateur PayEvent ne l’a pas approuvé.
+          </p>
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="mt-6 rounded-full bg-neutral-950 px-6 py-3 text-sm font-bold text-white hover:bg-orange-500"
+          >
+            Retour à l’accueil
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (user.status === 'Bloqué') {
+    return (
+      <div className="mx-auto max-w-xl py-8">
+        <div className="rounded-3xl border border-red-200 bg-red-50 p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-red-700">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <h1 className="mt-4 font-display text-2xl font-bold text-neutral-950">
+            Compte bloqué
+          </h1>
+          <p className="mt-2 text-sm text-neutral-700">
+            Votre compte est actuellement bloqué par l’administrateur PayEvent. Veuillez contacter
+            le support pour plus d’informations.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -148,23 +221,25 @@ export function CreateEventPage({
     return (
       <div className="mx-auto max-w-xl py-8">
         <div className="rounded-3xl border border-neutral-200 bg-white p-8 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-            <Check className="h-7 w-7" />
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+            <Clock className="h-7 w-7" />
           </div>
           <h1 className="mt-4 font-display text-2xl font-bold text-neutral-950">
-            Événement publié avec succès
+            Événement envoyé pour validation
           </h1>
           <p className="mt-2 text-sm text-neutral-600">
-            <strong>{createdEvent.title}</strong> ({createdEvent.city}) est maintenant en ligne et
-            prêt à recevoir des paiements Flooz, TMoney et Moov Money.
+            <strong>{createdEvent.title}</strong> ({createdEvent.city}) a été enregistré avec le
+            statut <strong className="text-amber-700">En attente de validation</strong>. Il
+            apparaîtra sur l’accueil et ouvrira au public dès que l’administrateur PayEvent l’aura
+            activé.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => onSuccessNavigate(createdEvent)}
+              onClick={onGoHome}
               className="rounded-full bg-orange-500 px-6 py-3 text-sm font-bold text-white hover:bg-orange-600"
             >
-              Ouvrir la page publique
+              Retour à l’accueil
             </button>
           </div>
         </div>
@@ -174,29 +249,18 @@ export function CreateEventPage({
 
   return (
     <div className="mx-auto max-w-3xl pb-12">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="text-xs font-semibold text-orange-600">Espace Promoteur</p>
-          <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-neutral-950 sm:text-3xl">
-            Créer un événement
-          </h1>
-          <p className="mt-1 text-sm text-neutral-600">
-            Configurez votre concours de votes, cagnotte ou billetterie en quelques champs.
-          </p>
-        </div>
-        {!user && (
-          <button
-            type="button"
-            onClick={onRequireAuth}
-            className="self-start rounded-full border border-orange-500 px-4 py-2 text-xs font-semibold text-orange-600 hover:bg-orange-50 whitespace-nowrap"
-          >
-            Se connecter en tant que promoteur
-          </button>
-        )}
+      <div>
+        <p className="text-xs font-semibold text-orange-600">Espace Promoteur · {user.name}</p>
+        <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-neutral-950 sm:text-3xl">
+          Créer un événement
+        </h1>
+        <p className="mt-1 text-sm text-neutral-600">
+          Configurez votre concours de votes, cagnotte ou billetterie. L’événement sera soumis à
+          validation administrateur avant publication.
+        </p>
       </div>
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-6 rounded-3xl border border-neutral-200 bg-white p-5 sm:p-8">
-        {/* Type d'événement */}
         <div>
           <span className="block text-sm font-semibold text-neutral-900">Type d’événement</span>
           <div className="mt-2 grid grid-cols-3 gap-2">
@@ -223,7 +287,6 @@ export function CreateEventPage({
           </div>
         </div>
 
-        {/* Infos de base */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <label htmlFor="evt-title" className="block text-sm font-semibold text-neutral-800">
@@ -284,7 +347,6 @@ export function CreateEventPage({
           </div>
         </div>
 
-        {/* Configuration spécifique : VOTE */}
         {type === 'vote' && (
           <div className="space-y-5 border-t border-neutral-200 pt-6">
             <div>
@@ -342,7 +404,7 @@ export function CreateEventPage({
                   />
                 </div>
                 <div className="sm:col-span-3">
-                  <label htmlFor="cand-photo" className="block text-xs font-medium text-neutral-600">
+                  <label className="block text-xs font-medium text-neutral-600">
                     Photo (optionnel)
                   </label>
                   <label
@@ -403,7 +465,6 @@ export function CreateEventPage({
           </div>
         )}
 
-        {/* Configuration spécifique : CAGNOTTE */}
         {type === 'cagnotte' && (
           <div className="space-y-4 border-t border-neutral-200 pt-6">
             <div>
@@ -426,7 +487,6 @@ export function CreateEventPage({
           </div>
         )}
 
-        {/* Configuration spécifique : TICKET */}
         {type === 'ticket' && (
           <div className="space-y-4 border-t border-neutral-200 pt-6">
             <div className="flex items-center justify-between">
@@ -520,7 +580,7 @@ export function CreateEventPage({
             type="submit"
             className="min-h-[48px] rounded-full bg-orange-500 px-8 py-3 text-sm font-bold text-white transition-colors hover:bg-orange-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500"
           >
-            Publier l’événement
+            Soumettre à validation
           </button>
         </div>
       </form>

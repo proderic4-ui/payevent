@@ -1,34 +1,13 @@
+import { AdSlotConfig } from '../types/payevent';
+
 interface AdBannerProps {
   position: 'haut' | 'milieu' | 'bas';
+  ad?: AdSlotConfig;
   onAction?: () => void;
 }
 
-const AD_CONTENT: Record<
-  'haut' | 'milieu' | 'bas',
-  { title: string; subtitle: string; cta: string; sizeLabel: string }
-> = {
-  haut: {
-    title: 'FastPays Business — Encaissez vos paiements Mobile Money en 2 secondes',
-    subtitle: 'Partenaire officiel des promoteurs au Togo, Bénin et Côte d’Ivoire',
-    cta: 'Découvrir',
-    sizeLabel: '728 × 90 · Haut de page',
-  },
-  milieu: {
-    title: 'Annoncez votre événement devant 120 000+ participants actifs',
-    subtitle: 'Campagnes ciblées par ville (Lomé, Kpalimé, Kara, Sokodé)',
-    cta: 'Réserver ce bloc',
-    sizeLabel: 'Bannière Milieu · Sponsoring',
-  },
-  bas: {
-    title: 'Moov Money Flooz & Mixx by Yas — 0 F de frais sur votre premier retrait',
-    subtitle: 'Activez votre compte promoteur PayEvent gratuitement dès aujourd’hui',
-    cta: 'En savoir plus',
-    sizeLabel: '728 × 90 · Pied de page',
-  },
-};
-
-export function AdBanner({ position, onAction }: AdBannerProps) {
-  const ad = AD_CONTENT[position];
+export function AdBanner({ position, ad, onAction }: AdBannerProps) {
+  if (!ad || !ad.active) return null;
 
   return (
     <aside

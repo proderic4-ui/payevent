@@ -2,6 +2,14 @@ export type EventType = 'vote' | 'cagnotte' | 'ticket';
 
 export type PaymentOperator = 'Flooz' | 'TMoney' | 'Moov Money';
 
+export type UserStatus = 'En attente' | 'Actif' | 'Bloqué';
+
+export type EventStatus = 'En attente de validation' | 'Actif' | 'En pause' | 'Refusé';
+
+export type TransactionStatus = 'Payé' | 'Remboursé';
+
+export type TicketStatus = 'Valide' | 'Annulé';
+
 export type PageId =
   | 'home'
   | 'auth'
@@ -15,7 +23,10 @@ export interface User {
   id: string;
   name: string;
   phone: string; // Format +228 ...
+  email: string;
+  password: string;
   role: 'promoteur' | 'utilisateur';
+  status: UserStatus;
   createdAt: string;
 }
 
@@ -49,6 +60,8 @@ export interface PayEventItem {
   date: string;
   description: string;
   coverImage: string;
+  status: EventStatus;
+  createdAt: string;
   // Vote specific
   votePrice?: number;
   candidates?: Candidate[];
@@ -65,14 +78,19 @@ export interface Transaction {
   id: string;
   eventId: string;
   eventTitle: string;
+  userId?: string;
   payerName: string;
   phone: string;
   amount: number;
   type: 'Vote' | 'Don' | 'Ticket';
   operator: PaymentOperator;
+  status: TransactionStatus;
   date: string;
+  createdAtIso: string;
   details: string;
   ticketCode?: string;
+  candidateId?: string;
+  voteCount?: number;
 }
 
 export interface IssuedTicket {
@@ -81,12 +99,14 @@ export interface IssuedTicket {
   eventTitle: string;
   eventDate: string;
   eventCity: string;
+  tierId?: string;
   tierName: string;
   quantity: number;
   buyerName: string;
   buyerPhone: string;
   amountPaid: number;
   operator: PaymentOperator;
+  status: TicketStatus;
   issuedAt: string;
 }
 
@@ -104,4 +124,37 @@ export interface DashboardData {
   availableBalance: number;
   transactions: Transaction[];
   votesByDay: DailyVoteStat[];
+}
+
+export interface AdSlotConfig {
+  id: string;
+  position: 'haut' | 'milieu' | 'bas';
+  title: string;
+  subtitle: string;
+  cta: string;
+  sizeLabel: string;
+  active: boolean;
+}
+
+export interface SiteSettings {
+  commissionRate: number; // % par défaut 5
+  withdrawalFeePercent: number; // % frais de retrait
+  maintenanceMode: boolean;
+  adminPassword: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  name: string;
+  contact: string;
+  subject: string;
+  message: string;
+  status: 'Ouvert' | 'Résolu';
+  createdAt: string;
+}
+
+export interface AdminLogEntry {
+  id: string;
+  action: string;
+  timestamp: string;
 }

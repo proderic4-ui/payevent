@@ -10,10 +10,14 @@ import {
   User,
 } from '../types/payevent';
 import {
-  DEMO_PROMOTER,
   GENERATED_IMAGES,
+  INITIAL_ADS,
   INITIAL_EVENTS,
+  INITIAL_SITE_SETTINGS,
+  INITIAL_SUPPORT_TICKETS,
+  INITIAL_TICKETS,
   INITIAL_TRANSACTIONS,
+  INITIAL_USERS,
   INITIAL_VOTES_BY_DAY,
 } from '../data/mockData';
 
@@ -34,16 +38,14 @@ export interface CreateEventInput {
 
 export interface ProcessPaymentInput {
   eventId: string;
+  userId?: string;
   payerName: string;
   phone: string;
   operator: PaymentOperator;
   type: 'Vote' | 'Don' | 'Ticket';
-  // Vote
   candidateId?: string;
   voteCount?: number;
-  // Don
   donationAmount?: number;
-  // Ticket
   tierId?: string;
   ticketQuantity?: number;
 }
@@ -55,7 +57,6 @@ export interface ProcessPaymentResult {
   issuedTicket?: IssuedTicket;
 }
 
-// Formateur de montants en FCFA
 export function formatFCFA(amount: number): string {
   return `${new Intl.NumberFormat('fr-FR').format(Math.round(amount))} FCFA`;
 }
@@ -65,35 +66,61 @@ export function formatCompactNumber(value: number): string {
 }
 
 /**
- * Inscription / connexion utilisateur ou promoteur
+ * Inscription utilisateur / promoteur (statut "En attente" par défaut jusqu'à validation Admin)
  */
-export function registerUser(name: string, phone: string, _password: string): User {
-  // TODO: Connecter à Supabase ici (supabase.auth.signUp + table profiles)
+export function registerUser(
+  name: string,
+  phone: string,
+  email: string,
+  password: string
+): User {
+  // TODO: Connecter à Supabase ici (supabase.auth.signUp + table profiles avec status = 'En attente')
   return {
     id: `user-${Date.now()}`,
     name: name.trim(),
     phone: phone.trim(),
+    email: email.trim().toLowerCase(),
+    password,
     role: 'promoteur',
-    createdAt: new Date().toISOString(),
-  };
-}
-
-export function loginUser(phone: string, _password: string): User {
-  // TODO: Connecter à Supabase ici (supabase.auth.signInWithPassword)
-  if (phone.replace(/\s+/g, '') === DEMO_PROMOTER.phone.replace(/\s+/g, '')) {
-    return DEMO_PROMOTER;
-  }
-  return {
-    id: `user-${Date.now()}`,
-    name: 'Promoteur PayEvent',
-    phone: phone.trim() || '+228 90 00 00 00',
-    role: 'promoteur',
-    createdAt: new Date().toISOString(),
+    status: 'En attente',
+    createdAt: new Date().toLocaleDateString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }),
   };
 }
 
 /**
- * createEvent() — Crée un nouvel événement (Vote, Cagnotte ou Ticket)
+ * Connexion utilisateur via téléphone ou email
+ */
+export function loginUser(
+  users: User[],
+  identifier: string,
+  password: string
+): { user?: User; error?: string } {
+  // TODO: Connecter à Supabase ici (supabase.auth.signInWithPassword)
+  const cleanId = identifier.trim().toLowerCase().replace(/\s+/g, '');
+  const found = users.find(
+    (u) =>
+      u.email.toLowerCase() === cleanId ||
+      u.phone.replace(/\s+/g, '').toLowerCase() === cleanId
+  );
+
+  if (!found) {
+    return { error: 'Aucun compte trouvé avec ces identifiants. Créez un compte gratuit.' };
+  }
+  if (found.password !== password) {
+    return { error: 'Mot de passe incorrect.' };
+  }
+  if (found.status === 'Bloqué') {
+    return { error: 'Ce compte a été bloqué par l’administrateur PayEvent.' };
+  }
+  return { user: found };
+}
+
+/**
+ * createEvent() — Crée un événement avec statut "En attente de validation"
  */
 export function createEvent(
   currentEvents: PayEventItem[],
@@ -147,6 +174,8 @@ export function createEvent(
     date: input.date,
     description: input.description,
     coverImage: input.coverImage || defaultCover,
+    status: 'En attente de validation',
+    createdAt: new Date().toLocaleDateString('fr-FR'),
     votePrice: input.type === 'vote' ? input.votePrice || 100 : undefined,
     candidates,
     goalAmount: input.type === 'cagnotte' ? input.goalAmount || 500000 : undefined,
@@ -195,7 +224,6 @@ export function addCandidate(
 
 /**
  * processPayment() — Traite un paiement Mobile Money (Flooz / TMoney / Moov Money)
- * pour un Vote, un Don de cagnotte, ou un Achat de Ticket avec génération de QR Code.
  */
 export function processPayment(
   currentEvents: PayEventItem[],
@@ -268,12 +296,14 @@ export function processPayment(
         eventTitle: evt.title,
         eventDate: evt.date,
         eventCity: evt.city,
+        tierId: tier.id,
         tierName: tier.name,
         quantity: actualQty,
         buyerName: input.payerName || 'Client PayEvent',
         buyerPhone: input.phone,
         amountPaid: amount,
         operator: input.operator,
+        status: 'Valide',
         issuedAt: new Date().toLocaleString('fr-FR', {
           day: '2-digit',
           month: '2-digit',
@@ -294,26 +324,34 @@ export function processPayment(
     return evt;
   });
 
-  const nowLabel = new Date().toLocaleString('fr-FR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).replace(',', ' ·');
+  const now = new Date();
+  const nowLabel = now
+    .toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    .replace(',', ' ·');
 
   const newTransaction: Transaction = {
     id: `TX-${Math.floor(1000 + Math.random() * 9000)}`,
     eventId: targetEvent.id,
     eventTitle: targetEvent.title,
+    userId: input.userId,
     payerName: input.payerName.trim() || 'Anonyme',
     phone: input.phone.trim(),
     amount,
     type: input.type,
     operator: input.operator,
+    status: 'Payé',
     date: nowLabel,
+    createdAtIso: now.toISOString(),
     details,
     ticketCode: issuedTicket?.code,
+    candidateId: input.candidateId,
+    voteCount: input.voteCount,
   };
 
   return {
@@ -329,7 +367,7 @@ export function processPayment(
 }
 
 /**
- * getDashboard() — Agrège les statistiques du promoteur (4 KPIs, transactions, graphique)
+ * getDashboard() — Agrège les statistiques promoteur (ou globales)
  */
 export function getDashboard(
   events: PayEventItem[],
@@ -388,4 +426,13 @@ export function requestWithdrawal(
   };
 }
 
-export { INITIAL_EVENTS, INITIAL_TRANSACTIONS, INITIAL_VOTES_BY_DAY };
+export {
+  INITIAL_ADS,
+  INITIAL_EVENTS,
+  INITIAL_SITE_SETTINGS,
+  INITIAL_SUPPORT_TICKETS,
+  INITIAL_TICKETS,
+  INITIAL_TRANSACTIONS,
+  INITIAL_USERS,
+  INITIAL_VOTES_BY_DAY,
+};
