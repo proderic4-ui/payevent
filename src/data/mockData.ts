@@ -73,5 +73,5 @@ export const INITIAL_SITE_SETTINGS: SiteSettings = {
   commissionRate: 5,
   withdrawalFeePercent: 2,
   maintenanceMode: false,
-  adminPassword: 'Admin1234',
+  adminPassword: '',
 };

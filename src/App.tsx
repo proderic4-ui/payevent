@@ -9,6 +9,7 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  ShieldCheck,
   Ticket,
   Vote,
   Wrench,
@@ -40,11 +41,11 @@ import {
   INITIAL_VOTES_BY_DAY,
   addCandidate,
   createEvent,
-  getDashboard,
   processPayment,
   requestWithdrawal,
 } from './services/payeventService';
 import {
+  ADMIN_EMAIL,
   dbAddCandidate,
   dbCreateEvent,
   dbDeleteEvent,
@@ -55,10 +56,16 @@ import {
   dbRecordTransactionAndSyncEvent,
   dbRefundTransaction,
   dbRegisterUser,
+  dbUpdateEventCommission,
   dbUpdateEventStatus,
   dbUpdateUserPassword,
   dbUpdateUserStatus,
   fetchAllFromSupabase,
+  getAuthSessionSupabase,
+  isPayEventAdminUser,
+  isVerifiedAdminSession,
+  signOutSupabase,
+  subscribeAuthStateSupabase,
 } from './services/supabaseSync';
 import { HomePage } from './pages/HomePage';
 import { AuthPage } from './pages/AuthPage';
@@ -81,13 +88,17 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState<PageId>('home');
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('register');
   const [user, setUser] = useState<User | null>(null);
+  const [authSessionEmail, setAuthSessionEmail] = useState<string | null>(null);
+  const [authSessionAdminVerified, setAuthSessionAdminVerified] = useState<boolean>(false);
+  const [authSessionId, setAuthSessionId] = useState<string | null>(null);
+  const [accessDeniedMessage, setAccessDeniedMessage] = useState<string | null>(null);
 
   const [users, setUsers] = useState<User[]>(INITIAL_USERS);
   const [events, setEvents] = useState<PayEventItem[]>(INITIAL_EVENTS);
   const [transactions, setTransactions] = useState<Transaction[]>(INITIAL_TRANSACTIONS);
   const [issuedTickets, setIssuedTickets] = useState<IssuedTicket[]>(INITIAL_TICKETS);
   const [votesByDay, setVotesByDay] = useState<DailyVoteStat[]>(INITIAL_VOTES_BY_DAY);
-  const [withdrawnAmount, setWithdrawnAmount] = useState<number>(0);
+  const [withdrawnByEvent, setWithdrawnByEvent] = useState<Record<string, number>>({});
   const [supabaseError, setSupabaseError] = useState<string | null>(null);
 
   const [ads, setAds] = useState<AdSlotConfig[]>(INITIAL_ADS);
@@ -123,6 +134,68 @@ export default function App() {
     void syncFromSupabase();
   }, [syncFromSupabase]);
 
+  // Suivi de session Supabase Auth (Google OAuth & Email)
+  useEffect(() => {
+    let active = true;
+    void getAuthSessionSupabase().then((session) => {
+      if (!active) return;
+      setAuthSessionEmail(session?.user?.email || null);
+      setAuthSessionId(session?.user?.id || null);
+      setAuthSessionAdminVerified(isVerifiedAdminSession(session));
+    });
+    const unsubscribe = subscribeAuthStateSupabase((session) => {
+      setAuthSessionEmail(session?.user?.email || null);
+      setAuthSessionId(session?.user?.id || null);
+      setAuthSessionAdminVerified(isVerifiedAdminSession(session));
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Synchroniser l'utilisateur courant avec la table "users" de Supabase
+  useEffect(() => {
+    if (authSessionEmail) {
+      const lowerEmail = authSessionEmail.trim().toLowerCase();
+      const matched = users.find((u) => u.email.trim().toLowerCase() === lowerEmail);
+      if (matched) {
+        setUser(matched);
+      } else if (authSessionId) {
+        setUser({
+          id: authSessionId,
+          name:
+            authSessionAdminVerified && lowerEmail === ADMIN_EMAIL
+              ? 'Administrateur PayEvent'
+              : lowerEmail.split('@')[0],
+          phone: '+228',
+          email: authSessionEmail,
+          password: '',
+          role: authSessionAdminVerified && lowerEmail === ADMIN_EMAIL ? 'admin' : 'promoteur',
+          status: authSessionAdminVerified && lowerEmail === ADMIN_EMAIL ? 'Actif' : 'En attente',
+          createdAt: new Date().toLocaleDateString('fr-FR'),
+        });
+      }
+      return;
+    }
+
+    if (user) {
+      const refreshed = users.find(
+        (u) =>
+          u.id === user.id ||
+          u.email.trim().toLowerCase() === user.email.trim().toLowerCase()
+      );
+      if (
+        refreshed &&
+        (refreshed.role !== user.role ||
+          refreshed.status !== user.status ||
+          refreshed.name !== user.name)
+      ) {
+        setUser(refreshed);
+      }
+    }
+  }, [authSessionEmail, authSessionId, authSessionAdminVerified, users, user]);
+
   // Écouter les changements d'URL (/admin <-> /)
   useEffect(() => {
     const onPopState = () => {
@@ -131,6 +204,27 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const isCurrentUserAdmin = isPayEventAdminUser(user);
+
+  // Contrôle d'accès strict sur /admin
+  useEffect(() => {
+    if (isCurrentUserAdmin) {
+      setIsAdminAuthenticated(true);
+      return;
+    }
+
+    if (isAdminRoute && user !== null) {
+      window.history.replaceState({}, '', '/');
+      setIsAdminRoute(false);
+      setIsAdminAuthenticated(false);
+      setCurrentPage('dashboard');
+      setAccessDeniedMessage("Accès réservé à l'administrateur");
+      return;
+    }
+
+    setIsAdminAuthenticated(false);
+  }, [isAdminRoute, user, isCurrentUserAdmin]);
 
   const recordAdminLog = (action: string) => {
     const entry: AdminLogEntry = {
@@ -155,44 +249,32 @@ export default function App() {
     [events]
   );
 
-  // Dashboard Promoteur : vraies données Supabase du promoteur connecté (0 si déconnecté)
-  const dashboardData = useMemo(() => {
-    if (!user) {
-      return getDashboard([], [], INITIAL_VOTES_BY_DAY, 0);
-    }
-    const promoterEvents = events.filter((e) => e.promoterId === user.id);
+  const publicVoteEvents = useMemo(
+    () => publicEvents.filter((e) => e.type === 'vote'),
+    [publicEvents]
+  );
+
+  const publicCagnotteEvents = useMemo(
+    () => publicEvents.filter((e) => e.type === 'cagnotte'),
+    [publicEvents]
+  );
+
+  const publicTicketEvents = useMemo(
+    () => publicEvents.filter((e) => e.type === 'ticket'),
+    [publicEvents]
+  );
+
+  const promoterEvents = useMemo(
+    () => (user ? events.filter((e) => e.promoterId === user.id) : []),
+    [user, events]
+  );
+
+  // Transactions réelles Supabase appartenant aux événements du promoteur connecté
+  const promoterTransactions = useMemo(() => {
+    if (!user) return [];
     const promoterEventIds = new Set(promoterEvents.map((e) => e.id));
-    const promoterTransactions = transactions.filter(
-      (t) => t.status === 'Payé' && promoterEventIds.has(t.eventId)
-    );
-
-    const dayNames = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
-    const now = new Date();
-    const promoterVotesByDay: DailyVoteStat[] = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (6 - i));
-      const label = i === 6 ? 'Auj.' : dayNames[d.getDay()];
-      const count = promoterTransactions
-        .filter((t) => {
-          if (t.type !== 'Vote') return false;
-          const td = new Date(t.createdAtIso);
-          return (
-            td.getDate() === d.getDate() &&
-            td.getMonth() === d.getMonth() &&
-            td.getFullYear() === d.getFullYear()
-          );
-        })
-        .reduce((sum, t) => sum + (t.voteCount || 0), 0);
-      return { day: label, votes: count };
-    });
-
-    return getDashboard(
-      promoterEvents,
-      promoterTransactions,
-      promoterTransactions.length === 0 ? INITIAL_VOTES_BY_DAY : promoterVotesByDay,
-      withdrawnAmount
-    );
-  }, [user, events, transactions, withdrawnAmount]);
+    return transactions.filter((t) => promoterEventIds.has(t.eventId));
+  }, [user, promoterEvents, transactions]);
 
   const navigateTo = (page: PageId) => {
     setCurrentPage(page);
@@ -203,6 +285,33 @@ export default function App() {
     window.history.pushState({}, '', '/');
     setIsAdminRoute(false);
     setCurrentPage('home');
+  };
+
+  const handleOpenAdminPanel = () => {
+    if (!isCurrentUserAdmin) {
+      setAccessDeniedMessage("Accès réservé à l'administrateur");
+      navigateTo('dashboard');
+      return;
+    }
+    window.history.pushState({}, '', '/admin');
+    setIsAdminRoute(true);
+    setIsAdminAuthenticated(true);
+    void syncFromSupabase();
+  };
+
+  const handleLogoutAll = () => {
+    void signOutSupabase();
+    setUser(null);
+    setAuthSessionEmail(null);
+    setAuthSessionId(null);
+    setAuthSessionAdminVerified(false);
+    setIsAdminAuthenticated(false);
+    setAccessDeniedMessage(null);
+    if (isAdminRoute) {
+      window.history.pushState({}, '', '/');
+      setIsAdminRoute(false);
+    }
+    navigateTo('home');
   };
 
   const handleOpenEvent = (evt: PayEventItem) => {
@@ -369,13 +478,17 @@ export default function App() {
   };
 
   const handleWithdraw = (
+    eventId: string,
     amount: number,
     phone: string,
     operator: PaymentOperator
   ): string => {
     const res = requestWithdrawal(amount, phone, operator);
     if (res.success) {
-      setWithdrawnAmount((prev) => prev + amount);
+      setWithdrawnByEvent((prev) => ({
+        ...prev,
+        [eventId]: (prev[eventId] || 0) + amount,
+      }));
     }
     return res.reference;
   };
@@ -457,6 +570,22 @@ export default function App() {
               ? 'refusé/bloqué'
               : 'remis en attente';
       recordAdminLog(`Admin a ${verb} l’événement ${target.title}`);
+    }
+  };
+
+  const handleUpdateEventCommission = (eventId: string, commissionPercent: number) => {
+    const clamped = Math.min(20, Math.max(5, Math.round(commissionPercent)));
+    const target = events.find((e) => e.id === eventId);
+    setEvents((prev) =>
+      prev.map((e) => (e.id === eventId ? { ...e, commissionPercent: clamped } : e))
+    );
+    void dbUpdateEventCommission(eventId, clamped).then(({ error }) => {
+      if (error) setSupabaseError(error);
+    });
+    if (target) {
+      recordAdminLog(
+        `Admin a fixé la commission de « ${target.title} » à ${clamped}%`
+      );
     }
   };
 
@@ -608,20 +737,27 @@ export default function App() {
     setSupportTickets((prev) => [item, ...prev]);
   };
 
-  // ROUTE SECRÈTE /admin (lit les vraies données Supabase)
+  // ROUTE SECRÈTE /admin (réservée exclusivement à payevent228@gmail.com avec role = admin)
   if (isAdminRoute) {
     return (
       <AdminPage
-        isAdminAuthenticated={isAdminAuthenticated}
-        onAdminLoginSuccess={() => {
+        currentUser={user}
+        isAdminAuthenticated={isAdminAuthenticated && isCurrentUserAdmin}
+        onAdminLoginSuccess={(adminUser) => {
+          setUser(adminUser);
           setIsAdminAuthenticated(true);
           void syncFromSupabase();
-          recordAdminLog('Admin connecté au panneau de contrôle');
+          recordAdminLog(`Admin connecté (${adminUser.email})`);
         }}
-        onAdminLogout={() => {
-          setIsAdminAuthenticated(false);
-        }}
+        onAdminLogout={handleLogoutAll}
         onExitAdmin={handleExitAdmin}
+        onDeniedRedirectToDashboard={(msg) => {
+          window.history.replaceState({}, '', '/');
+          setIsAdminRoute(false);
+          setIsAdminAuthenticated(false);
+          setAccessDeniedMessage(msg);
+          setCurrentPage('dashboard');
+        }}
         users={users}
         events={events}
         transactions={transactions}
@@ -637,6 +773,7 @@ export default function App() {
         onEditUser={handleEditUser}
         onDeleteUser={handleDeleteUser}
         onUpdateEventStatus={handleUpdateEventStatus}
+        onUpdateEventCommission={handleUpdateEventCommission}
         onEditEvent={handleEditEvent}
         onDeleteEvent={handleDeleteEvent}
         onRefundTransaction={handleRefundTransaction}
@@ -729,21 +866,33 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateTo('create')}
-                  className="hidden rounded-full bg-orange-500 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-orange-600 sm:inline-flex whitespace-nowrap shrink-0"
+                  className={
+                    isCurrentUserAdmin
+                      ? 'hidden rounded-full border border-neutral-700 bg-neutral-900 px-4 py-2 text-xs font-semibold text-neutral-200 transition-colors hover:border-orange-500 sm:inline-flex whitespace-nowrap shrink-0'
+                      : 'hidden rounded-full bg-orange-500 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-orange-600 sm:inline-flex whitespace-nowrap shrink-0'
+                  }
                 >
                   Créer un événement
                 </button>
+                {user.email.trim().toLowerCase() === ADMIN_EMAIL && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAdminPanel}
+                    className="inline-flex items-center gap-2 rounded-full bg-orange-500 px-4 py-2 text-xs font-extrabold text-white shadow-md transition-colors hover:bg-orange-600 whitespace-nowrap shrink-0 sm:px-5 sm:py-2.5 sm:text-sm"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    Panneau Admin
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setUser(null);
-                    navigateTo('home');
-                  }}
+                  onClick={handleLogoutAll}
                   aria-label="Se déconnecter"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-neutral-200 hover:border-orange-500 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-semibold text-neutral-200 hover:border-orange-500 whitespace-nowrap shrink-0"
                 >
-                  <span className="max-w-[110px] truncate">{user.name}</span>
+                  <span className="max-w-[95px] truncate sm:max-w-[120px]">{user.name}</span>
                   <LogOut className="h-3.5 w-3.5 text-neutral-400" />
+                  <span className="hidden sm:inline">Déconnexion</span>
                 </button>
               </>
             ) : (
@@ -791,7 +940,13 @@ export default function App() {
             users={users}
             onRegisterUser={handleRegisterUser}
             onAuthSuccess={(loggedUser) => {
+              setAccessDeniedMessage(null);
               setUser(loggedUser);
+              if (isPayEventAdminUser(loggedUser)) {
+                setIsAdminAuthenticated(true);
+              } else {
+                setIsAdminAuthenticated(false);
+              }
               navigateTo('dashboard');
             }}
             onCancel={() => navigateTo('home')}
@@ -812,7 +967,7 @@ export default function App() {
 
         {currentPage === 'vote' && (
           <VotePage
-            events={publicEvents}
+            events={publicVoteEvents}
             selectedEventId={selectedVoteEventId}
             onSelectEvent={setSelectedVoteEventId}
             onProcessVote={handleProcessVote}
@@ -823,7 +978,7 @@ export default function App() {
 
         {currentPage === 'cagnotte' && (
           <CagnottePage
-            events={publicEvents}
+            events={publicCagnotteEvents}
             selectedEventId={selectedCagnotteId}
             onSelectEvent={setSelectedCagnotteId}
             onProcessDonation={handleProcessDonation}
@@ -833,7 +988,7 @@ export default function App() {
 
         {currentPage === 'ticket' && (
           <TicketPage
-            events={publicEvents}
+            events={publicTicketEvents}
             selectedEventId={selectedTicketEventId}
             onSelectEvent={setSelectedTicketEventId}
             onPurchaseTicket={handlePurchaseTicket}
@@ -844,9 +999,14 @@ export default function App() {
         {currentPage === 'dashboard' && (
           <DashboardPage
             user={user}
-            dashboard={dashboardData}
+            promoterEvents={promoterEvents}
+            transactions={promoterTransactions}
+            withdrawnByEvent={withdrawnByEvent}
             onCreateEventClick={() => navigateTo('create')}
             onWithdraw={handleWithdraw}
+            accessDeniedMessage={accessDeniedMessage}
+            onDismissAccessDenied={() => setAccessDeniedMessage(null)}
+            onOpenAdminPanel={handleOpenAdminPanel}
           />
         )}
       </main>

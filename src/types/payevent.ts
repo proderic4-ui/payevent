@@ -4,11 +4,31 @@ export type PaymentOperator = 'Flooz' | 'TMoney' | 'Moov Money';
 
 export type UserStatus = 'En attente' | 'Actif' | 'Bloqué';
 
-export type EventStatus = 'En attente de validation' | 'Actif' | 'En pause' | 'Refusé';
+export type EventStatus =
+  | 'En attente de validation'
+  | 'Actif'
+  | 'En pause'
+  | 'Clôturée'
+  | 'Refusé';
 
 export type TransactionStatus = 'Payé' | 'Remboursé';
 
 export type TicketStatus = 'Valide' | 'Annulé';
+
+export type WithdrawalStatus = 'En attente' | 'Validé' | 'Refusé';
+
+export interface WithdrawalRequest {
+  id: string;
+  eventId?: string;
+  eventTitle?: string;
+  promoterId: string;
+  promoterName: string;
+  phone: string;
+  operator: PaymentOperator;
+  amount: number;
+  status: WithdrawalStatus;
+  createdAt: string;
+}
 
 export type PageId =
   | 'home'
@@ -25,7 +45,7 @@ export interface User {
   phone: string; // Format +228 ...
   email: string;
   password: string;
-  role: 'promoteur' | 'utilisateur';
+  role: 'admin' | 'promoteur' | 'utilisateur';
   status: UserStatus;
   createdAt: string;
 }
@@ -61,6 +81,7 @@ export interface PayEventItem {
   description: string;
   coverImage: string;
   status: EventStatus;
+  commissionPercent?: number;
   createdAt: string;
   // Vote specific
   votePrice?: number;

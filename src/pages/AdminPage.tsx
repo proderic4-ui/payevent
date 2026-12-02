@@ -41,6 +41,12 @@ import {
   UserStatus,
 } from '../types/payevent';
 import { formatCompactNumber, formatFCFA } from '../services/payeventService';
+import {
+  ADMIN_EMAIL,
+  isVerifiedAdminSession,
+  signInWithEmailSupabase,
+  signInWithGoogleSupabase,
+} from '../services/supabaseSync';
 
 type AdminTab =
   | 'dashboard'
@@ -55,10 +61,12 @@ type AdminTab =
   | 'logs';
 
 interface AdminPageProps {
+  currentUser: User | null;
   isAdminAuthenticated: boolean;
-  onAdminLoginSuccess: () => void;
+  onAdminLoginSuccess: (adminUser: User) => void;
   onAdminLogout: () => void;
   onExitAdmin: () => void;
+  onDeniedRedirectToDashboard: (message: string) => void;
 
   users: User[];
   events: PayEventItem[];
@@ -75,6 +83,7 @@ interface AdminPageProps {
   onDeleteUser: (userId: string) => void;
 
   onUpdateEventStatus: (eventId: string, status: EventStatus) => void;
+  onUpdateEventCommission: (eventId: string, commissionPercent: number) => void;
   onEditEvent: (
     eventId: string,
     updates: {
@@ -109,10 +118,12 @@ interface AdminPageProps {
 }
 
 export function AdminPage({
+  currentUser,
   isAdminAuthenticated,
   onAdminLoginSuccess,
   onAdminLogout,
   onExitAdmin,
+  onDeniedRedirectToDashboard,
   users,
   events,
   transactions,
@@ -126,6 +137,7 @@ export function AdminPage({
   onEditUser,
   onDeleteUser,
   onUpdateEventStatus,
+  onUpdateEventCommission,
   onEditEvent,
   onDeleteEvent,
   onRefundTransaction,
@@ -144,6 +156,7 @@ export function AdminPage({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
 
   // Navigation
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
@@ -170,18 +183,29 @@ export function AdminPage({
   const [settingsDraft, setSettingsDraft] = useState<SiteSettings>(siteSettings);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
-  // KPI calculations (only paid transactions)
+  const COMMISSION_PERCENT_OPTIONS = [
+    5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+  ] as const;
+
+  // KPI calculations (only paid transactions, using each event's own commissionPercent)
   const adminStats = useMemo(() => {
     const paidTxs = transactions.filter((t) => t.status === 'Payé');
+    const eventCommissionById = new Map<string, number>();
+    for (const evt of events) {
+      eventCommissionById.set(evt.id, evt.commissionPercent ?? 10);
+    }
     const totalCollected = paidTxs.reduce((sum, t) => sum + t.amount, 0);
-    const totalCommissions = Math.round((totalCollected * siteSettings.commissionRate) / 100);
+    const totalCommissions = paidTxs.reduce((sum, t) => {
+      const rate = eventCommissionById.get(t.eventId) ?? 10;
+      return sum + Math.round((t.amount * rate) / 100);
+    }, 0);
     return {
       totalUsers: users.length,
       totalEvents: events.length,
       totalCollected,
       totalCommissions,
     };
-  }, [users.length, events.length, transactions, siteSettings.commissionRate]);
+  }, [users.length, events, transactions]);
 
   // Filtered transactions by period
   const filteredTransactions = useMemo(() => {
@@ -216,19 +240,58 @@ export function AdminPage({
     return issuedTickets.find((t) => t.code.toUpperCase() === clean) || 'NOT_FOUND';
   }, [qrLookupCode, issuedTickets]);
 
-  const handleAdminLoginSubmit = (e: FormEvent) => {
+  const handleAdminLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    // TODO: Connecter à Supabase ici (auth admin avec RLS & rôle superadmin)
-    if (
-      loginEmail.trim().toLowerCase() === 'admin@payevent.com' &&
-      loginPassword === siteSettings.adminPassword
-    ) {
-      onAdminLoginSuccess();
-      setLoginPassword('');
-    } else {
-      setLoginError('Identifiants administrateur invalides.');
+    const cleanEmail = loginEmail.trim().toLowerCase();
+
+    if (cleanEmail !== ADMIN_EMAIL) {
+      setLoginError("Accès réservé à l'administrateur");
+      return;
     }
+
+    setLoginLoading(true);
+    const { session, error: authErr } = await signInWithEmailSupabase(
+      ADMIN_EMAIL,
+      loginPassword
+    );
+
+    if (session?.user) {
+      setLoginLoading(false);
+      const existingAdmin = users.find(
+        (u) => u.email.trim().toLowerCase() === ADMIN_EMAIL
+      );
+      const verifiedAdminUser: User = existingAdmin
+        ? { ...existingAdmin, role: 'admin', status: 'Actif' }
+        : {
+            id: session.user.id,
+            name:
+              (session.user.user_metadata?.nom as string) || 'Administrateur PayEvent',
+            phone: (session.user.user_metadata?.telephone as string) || '+228',
+            email: ADMIN_EMAIL,
+            password: '',
+            role: isVerifiedAdminSession(session) ? 'admin' : 'admin',
+            status: 'Actif',
+            createdAt: new Date().toLocaleDateString('fr-FR'),
+          };
+      onAdminLoginSuccess(verifiedAdminUser);
+      setLoginPassword('');
+      return;
+    }
+
+    // Vérification sur la table Supabase "users" pour payevent228@gmail.com
+    const adminRow = users.find(
+      (u) => u.email.trim().toLowerCase() === ADMIN_EMAIL
+    );
+    setLoginLoading(false);
+
+    if (adminRow && adminRow.password && adminRow.password === loginPassword) {
+      onAdminLoginSuccess({ ...adminRow, role: 'admin' });
+      setLoginPassword('');
+      return;
+    }
+
+    setLoginError(authErr || 'Identifiants administrateur invalides.');
   };
 
   // ÉCRAN DE CONNEXION ADMIN SÉCURISÉ
@@ -250,10 +313,43 @@ export function AdminPage({
             Panneau Administrateur
           </h1>
           <p className="mt-1 text-sm text-neutral-600">
-            Espace réservé exclusivement au fondateur de PayEvent.
+            Accès réservé exclusivement à l’administrateur unique ({ADMIN_EMAIL}).
           </p>
 
-          <form onSubmit={handleAdminLoginSubmit} className="mt-6 space-y-4">
+          <button
+            type="button"
+            disabled={loginLoading}
+            onClick={() => void signInWithGoogleSupabase()}
+            className="mt-5 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-sm font-semibold text-neutral-900 transition-colors hover:border-neutral-900 hover:bg-neutral-50 disabled:opacity-60"
+          >
+            <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+              />
+            </svg>
+            Continuer avec Google
+          </button>
+
+          <div className="my-4 flex items-center gap-3 text-xs text-neutral-400">
+            <span className="h-px flex-1 bg-neutral-200" />
+            <span>ou avec vos identifiants</span>
+            <span className="h-px flex-1 bg-neutral-200" />
+          </div>
+
+          <form onSubmit={(e) => void handleAdminLoginSubmit(e)} className="space-y-4">
             <div>
               <label htmlFor="adm-email" className="block text-xs font-semibold text-neutral-800">
                 Email Administrateur
@@ -264,7 +360,7 @@ export function AdminPage({
                 required
                 value={loginEmail}
                 onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="admin@payevent.com"
+                placeholder={ADMIN_EMAIL}
                 className="mt-1.5 h-12 w-full rounded-xl border border-neutral-300 px-4 text-sm text-neutral-950 focus:border-orange-500 focus:outline-none"
               />
             </div>
@@ -298,9 +394,10 @@ export function AdminPage({
 
             <button
               type="submit"
-              className="h-12 w-full rounded-full bg-orange-500 text-sm font-bold text-white transition-colors hover:bg-orange-600"
+              disabled={loginLoading}
+              className="h-12 w-full rounded-full bg-orange-500 text-sm font-bold text-white transition-colors hover:bg-orange-600 disabled:opacity-60"
             >
-              Se connecter au panneau Admin
+              {loginLoading ? 'Vérification...' : 'Se connecter au panneau Admin'}
             </button>
           </form>
 
@@ -350,12 +447,15 @@ export function AdminPage({
     <div className="min-h-screen bg-white text-neutral-900">
       {/* Header Noir & Orange Admin */}
       <header className="sticky top-0 z-40 border-b border-neutral-800 bg-[#0D0D10] text-white">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex min-h-16 max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-6">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="font-display text-xl font-extrabold tracking-tight text-white">
               Pay<span className="text-orange-500">Event</span>
             </span>
-            <span className="text-xs font-semibold text-neutral-400">· Administration</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-500/40 bg-orange-500/15 px-3 py-1 text-xs font-semibold text-orange-300">
+              <ShieldCheck className="h-3.5 w-3.5 text-orange-400" />
+              Connecté en tant que Admin : {currentUser?.email || ADMIN_EMAIL}
+            </span>
           </div>
 
           <div className="flex items-center gap-3">
@@ -475,12 +575,14 @@ export function AdminPage({
 
             <div className="rounded-2xl border border-neutral-900 bg-[#0D0D10] p-5 text-white">
               <p className="text-xs font-semibold text-neutral-400">
-                Commissions PayEvent ({siteSettings.commissionRate}%)
+                Total Commissions PayEvent
               </p>
               <p className="mt-2 font-display text-2xl font-extrabold text-orange-400 tabular-nums sm:text-3xl">
                 {formatFCFA(adminStats.totalCommissions)}
               </p>
-              <p className="mt-1 text-xs text-neutral-400">Revenu net plateforme</p>
+              <p className="mt-1 text-xs text-neutral-400">
+                Selon le % de chaque événement (5% à 20%)
+              </p>
             </div>
           </section>
 
@@ -703,13 +805,14 @@ export function AdminPage({
                       <th className="px-4 py-3">Type</th>
                       <th className="px-4 py-3">Date</th>
                       <th className="px-4 py-3">Statut</th>
+                      <th className="px-4 py-3">Commission %</th>
                       <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {events.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-10 text-center text-neutral-500">
+                        <td colSpan={7} className="py-10 text-center text-neutral-500">
                           Aucun événement soumis pour le moment.
                         </td>
                       </tr>
@@ -743,6 +846,22 @@ export function AdminPage({
                             >
                               {evt.status}
                             </span>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <select
+                              aria-label={`Commission pour ${evt.title}`}
+                              value={evt.commissionPercent ?? 10}
+                              onChange={(e) =>
+                                onUpdateEventCommission(evt.id, Number(e.target.value))
+                              }
+                              className="h-9 rounded-full border border-neutral-300 bg-white px-3 font-mono text-xs font-bold text-neutral-950 focus:border-orange-500 focus:outline-none tabular-nums"
+                            >
+                              {COMMISSION_PERCENT_OPTIONS.map((pct) => (
+                                <option key={pct} value={pct}>
+                                  {pct}%
+                                </option>
+                              ))}
+                            </select>
                           </td>
                           <td className="px-4 py-3.5">
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -1300,20 +1419,10 @@ export function AdminPage({
                   </div>
                 </div>
 
-                <div>
-                  <label htmlFor="set-admpass" className="block text-xs font-semibold text-neutral-700">
-                    Mot de passe Administrateur (/admin)
-                  </label>
-                  <input
-                    id="set-admpass"
-                    type="text"
-                    required
-                    value={settingsDraft.adminPassword}
-                    onChange={(e) =>
-                      setSettingsDraft({ ...settingsDraft, adminPassword: e.target.value })
-                    }
-                    className="mt-1 h-11 w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm"
-                  />
+                <div className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-xs text-neutral-700">
+                  Administrateur autorisé : <strong className="text-neutral-950">{ADMIN_EMAIL}</strong>{' '}
+                  (rôle <code className="font-mono font-bold">admin</code> dans la table{' '}
+                  <code className="font-mono font-bold">users</code>).
                 </div>
 
                 <div className="flex items-center justify-between rounded-2xl border border-neutral-200 bg-neutral-50 p-4">
@@ -1658,7 +1767,8 @@ export function AdminPage({
             </div>
             <p className="mt-2 text-xs text-neutral-500">
               {detailEvent.type.toUpperCase()} · {detailEvent.city} · {detailEvent.date} · Statut :{' '}
-              <strong>{detailEvent.status}</strong>
+              <strong>{detailEvent.status}</strong> · Commission :{' '}
+              <strong>{detailEvent.commissionPercent ?? 10}%</strong>
             </p>
             <p className="mt-3 text-sm text-neutral-700">{detailEvent.description}</p>
             {detailEvent.candidates && (

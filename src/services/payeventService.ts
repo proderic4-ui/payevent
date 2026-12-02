@@ -175,6 +175,7 @@ export function createEvent(
     description: input.description,
     coverImage: input.coverImage || defaultCover,
     status: 'En attente de validation',
+    commissionPercent: 10,
     createdAt: new Date().toLocaleDateString('fr-FR'),
     votePrice: input.type === 'vote' ? input.votePrice || 100 : undefined,
     candidates,

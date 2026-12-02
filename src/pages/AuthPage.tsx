@@ -2,6 +2,13 @@ import { FormEvent, useState } from 'react';
 import { CheckCircle2, Clock, Lock, Mail, Phone, User as UserIcon } from 'lucide-react';
 import { User } from '../types/payevent';
 import { loginUser, registerUser } from '../services/payeventService';
+import {
+  ADMIN_EMAIL,
+  isVerifiedAdminSession,
+  signInWithEmailSupabase,
+  signInWithGoogleSupabase,
+  signUpWithEmailSupabase,
+} from '../services/supabaseSync';
 
 interface AuthPageProps {
   initialMode?: 'login' | 'register';
@@ -25,9 +32,20 @@ export function AuthPage({
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
   const [pendingUser, setPendingUser] = useState<User | null>(null);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleGoogleLogin = async () => {
+    setError('');
+    setLoading(true);
+    const { error: oauthErr } = await signInWithGoogleSupabase();
+    if (oauthErr) {
+      setError(`Connexion Google impossible : ${oauthErr}`);
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
 
@@ -45,8 +63,12 @@ export function AuthPage({
         setError('Veuillez saisir une adresse email valide.');
         return;
       }
-      if (password.length < 4) {
-        setError('Le mot de passe doit contenir au moins 4 caractères.');
+      if (email.trim().toLowerCase() === ADMIN_EMAIL) {
+        setError('Cette adresse email est réservée à l’administrateur PayEvent.');
+        return;
+      }
+      if (password.length < 6) {
+        setError('Le mot de passe doit contenir au moins 6 caractères.');
         return;
       }
 
@@ -60,13 +82,75 @@ export function AuthPage({
         return;
       }
 
+      setLoading(true);
+      const { error: authErr } = await signUpWithEmailSupabase(
+        email,
+        password,
+        name,
+        phone
+      );
+      setLoading(false);
+
+      if (authErr && !authErr.toLowerCase().includes('already registered')) {
+        setError(authErr);
+        return;
+      }
+
       const newUser = registerUser(name, phone, email, password);
       onRegisterUser(newUser);
       setPendingUser(newUser);
       return;
     }
 
-    const res = loginUser(users, loginIdentifier, password);
+    // Mode connexion
+    setLoading(true);
+    const identifier = loginIdentifier.trim();
+    if (identifier.includes('@')) {
+      const { session, error: authErr } = await signInWithEmailSupabase(
+        identifier,
+        password
+      );
+      if (session?.user) {
+        setLoading(false);
+        const existingProfile = users.find(
+          (u) => u.email.toLowerCase() === identifier.toLowerCase()
+        );
+        if (existingProfile?.status === 'Bloqué') {
+          setError('Ce compte a été bloqué par l’administrateur PayEvent.');
+          return;
+        }
+        const isVerifiedAdmin = isVerifiedAdminSession(session);
+        onAuthSuccess(
+          existingProfile || {
+            id: session.user.id,
+            name:
+              (session.user.user_metadata?.nom as string) ||
+              session.user.email?.split('@')[0] ||
+              'Utilisateur',
+            phone: (session.user.user_metadata?.telephone as string) || '+228',
+            email: session.user.email || identifier,
+            password: '',
+            role: isVerifiedAdmin ? 'admin' : 'promoteur',
+            status: isVerifiedAdmin ? 'Actif' : 'En attente',
+            createdAt: new Date().toLocaleDateString('fr-FR'),
+          }
+        );
+        return;
+      }
+
+      // Fallback sur la table users si le compte existe uniquement en base publique
+      const res = loginUser(users, identifier, password);
+      setLoading(false);
+      if (res.user) {
+        onAuthSuccess(res.user);
+        return;
+      }
+      setError(authErr || res.error || 'Email ou mot de passe incorrect.');
+      return;
+    }
+
+    const res = loginUser(users, identifier, password);
+    setLoading(false);
     if (res.error || !res.user) {
       setError(res.error || 'Connexion impossible.');
       return;
@@ -86,8 +170,8 @@ export function AuthPage({
           </h1>
           <p className="mt-2 text-sm text-neutral-600">
             Bienvenue <strong>{pendingUser.name}</strong>. Votre compte est actuellement en statut{' '}
-            <strong className="text-amber-700">En attente</strong>. Vous pourrez créer des
-            événements dès que l’administrateur PayEvent aura approuvé votre profil.
+            <strong className="text-amber-700">En attente</strong>. Vérifiez votre boîte mail si
+            demandé, et vous pourrez créer des événements dès validation par l’administrateur.
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
             <button
@@ -122,8 +206,44 @@ export function AuthPage({
           </h1>
         </div>
 
+        {/* Connexion réelle Google via Supabase Auth */}
+        <div className="mt-5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void handleGoogleLogin()}
+            className="flex min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-sm font-semibold text-neutral-900 transition-colors hover:border-neutral-900 hover:bg-neutral-50 disabled:opacity-60"
+          >
+            <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+              />
+            </svg>
+            Continuer avec Google
+          </button>
+
+          <div className="my-5 flex items-center gap-3 text-xs text-neutral-400">
+            <span className="h-px flex-1 bg-neutral-200" />
+            <span>ou par email / WhatsApp</span>
+            <span className="h-px flex-1 bg-neutral-200" />
+          </div>
+        </div>
+
         {/* Sélecteur Inscription / Connexion */}
-        <div className="mt-6 grid grid-cols-2 gap-1 rounded-full bg-neutral-100 p-1">
+        <div className="grid grid-cols-2 gap-1 rounded-full bg-neutral-100 p-1">
           <button
             type="button"
             onClick={() => {
@@ -154,7 +274,7 @@ export function AuthPage({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4">
           {mode === 'register' ? (
             <>
               <div>
@@ -261,9 +381,14 @@ export function AuthPage({
           <div className="pt-2">
             <button
               type="submit"
-              className="h-12 w-full rounded-full bg-orange-500 text-sm font-bold text-white transition-colors hover:bg-orange-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500"
+              disabled={loading}
+              className="h-12 w-full rounded-full bg-orange-500 text-sm font-bold text-white transition-colors hover:bg-orange-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500 disabled:opacity-60"
             >
-              {mode === 'register' ? 'Créer mon compte gratuit' : 'Se connecter'}
+              {loading
+                ? 'Connexion en cours...'
+                : mode === 'register'
+                  ? 'Créer mon compte gratuit'
+                  : 'Se connecter'}
             </button>
           </div>
         </form>
